@@ -56,7 +56,7 @@ Open **http://localhost:5199**
 ## Features
 
 ### Multi-Agent Debate
-Two LLMs analyze your data simultaneously. The analyst (Claude Sonnet 4.6) responds first, then the companion (Gemini 3.1 Pro) challenges and extends. They alternate for 4 rounds, each updating the graph.
+Two LLMs analyze your data simultaneously. The analyst (Claude Opus 5.5) responds first, then the companion (Gemini 4 Hydrogen) challenges and extends. They alternate for 4 rounds, each updating the graph.
 
 **Companion themes:**
 
@@ -68,6 +68,7 @@ Two LLMs analyze your data simultaneously. The analyst (Claude Sonnet 4.6) respo
 | Optimizer | Find actionable improvements |
 | Connector | Build relationships between data points |
 | Storyteller | Weave data into a narrative |
+| Use-Case Explorer | What could this data be used for? Ideas grounded in the data, with feasibility and gaps |
 
 ### Self-Building Analytics
 The AI writes custom Pandas code on the fly via `run_pandas_code`. It can also:
@@ -143,11 +144,23 @@ The LLMs have access to these tools via OpenRouter function calling:
 Edit `backend/server.py` to change models:
 
 ```python
-MODEL_ANALYST = "anthropic/claude-sonnet-4.6"    # Primary analyst
-MODEL_COMPANION = "google/gemini-3.1-pro-preview"  # Companion researcher
+MODEL_ANALYST = "anthropic/claude-opus-5.5"      # Primary analyst
+MODEL_COMPANION = "google/gemini-4-hydrogen"     # Companion researcher
+MODEL_DASHBOARD = "anthropic/claude-opus-5.5"    # Dashboard and report agents
 ```
 
 Any OpenRouter-supported model works. See [openrouter.ai/models](https://openrouter.ai/models).
+
+### Domain context and preloaded workspace
+
+Two optional environment variables for the backend:
+
+```bash
+export COSMO_CONTEXT_FILE=/path/to/context.md   # Markdown appended to every agent's system prompt (domain facts, units, mission). Re-read on every call.
+export COSMO_PRELOAD_DIR=/path/to/datasets      # All CSV/JSON files here are loaded into the workspace at startup
+```
+
+JSON files may be a list of records, `{"rows": [...]}` (also `data`, `records`, `items`), or Cosmograph-style `{"points": [...], "links": [...]}`.
 
 ### Ports
 
@@ -171,7 +184,7 @@ Generates `data/filesystem.json` which can be loaded via the upload button.
 - **Charts**: Chart.js 4
 - **Markdown**: marked.js
 - **Backend**: Python 3.11+, FastAPI, Pandas, NumPy
-- **AI**: OpenRouter API (Claude Sonnet 4.6 + Gemini 3.1 Pro)
+- **AI**: OpenRouter API (Claude Opus 5.5 + Gemini 4 Hydrogen)
 - **Bundler**: Vite 6
 
 ## License

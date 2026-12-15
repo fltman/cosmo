@@ -481,6 +481,7 @@
         <option value="optimizer">Optimizer</option>
         <option value="connector">Connector</option>
         <option value="storyteller">Storyteller</option>
+        <option value="use_case_explorer">Use-Case Explorer</option>
       </select>
     </div>
     <div id="messages">
@@ -1152,6 +1153,26 @@
         addMessage('ai', 'Upload error: ' + e.message)
       }
     }
+
+    // Show datasets the backend preloaded at startup (COSMO_PRELOAD_DIR)
+    async function loadPreloadedWorkspace() {
+      try {
+        const ws = await (await fetch(`${API_BASE}/api/workspace`)).json()
+        const names = Object.keys(ws.datasets || {})
+        if (names.length === 0) return
+        const graphData = await (await fetch(`${API_BASE}/api/graph-data`)).json()
+        const points = graphData.points.map((p, i) => ({ ...p, index: p.index ?? i }))
+        loadDataIntoGraph(points, graphData.links || [], graphData.graph_config)
+        uploadName.textContent = `${names.length} datasets preloaded`
+        document.getElementById('dataset-name').textContent = ws.active || names[0]
+        const list = names.map(n => `- \`${n}\` (${ws.datasets[n].rows.toLocaleString()} rows)`).join('\n')
+        const ctx = ws.context_file ? `\n\nDomain context loaded from **${ws.context_file}**.` : ''
+        addMessage('ai', `Workspace ready with **${names.length}** datasets:\n\n${list}${ctx}\n\nAsk me anything about this data.`)
+      } catch (e) {
+        console.warn('No preloaded workspace:', e)
+      }
+    }
+    loadPreloadedWorkspace()
 
     console.log('Cosmo ready — drop a dataset to begin')
   </script>

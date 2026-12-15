@@ -15,9 +15,44 @@ import analyzer
 
 OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL_ANALYST = "anthropic/claude-sonnet-4.6"
-MODEL_COMPANION = "google/gemini-3.1-pro-preview"
-MODEL_DASHBOARD = "anthropic/claude-sonnet-4.6"
+MODEL_ANALYST = "anthropic/claude-opus-5.5"
+MODEL_COMPANION = "google/gemini-4-hydrogen"
+MODEL_DASHBOARD = "anthropic/claude-opus-5.5"
+
+# Optional: a markdown file with domain context / session mission, appended to every agent's system prompt
+CONTEXT_FILE = os.environ.get("COSMO_CONTEXT_FILE", "")
+# Optional: a folder whose CSV/JSON files are loaded into the workspace at startup
+PRELOAD_DIR = os.environ.get("COSMO_PRELOAD_DIR", "")
+
+
+def _domain_context() -> str:
+    """Read the context file on every call so it can be edited while the server runs."""
+    if CONTEXT_FILE and os.path.isfile(CONTEXT_FILE):
+        with open(CONTEXT_FILE, encoding="utf-8") as f:
+            return "\n\n" + f.read()
+    return ""
+
+
+def _parse_dataset(content: bytes, filename: str) -> pd.DataFrame:
+    """Parse CSV or JSON bytes into a DataFrame. Sets analyzer._df_links for Cosmograph-style JSON."""
+    if filename.endswith(".json"):
+        raw = json.loads(content)
+        if isinstance(raw, list):
+            return pd.DataFrame(raw)
+        if isinstance(raw, dict) and "points" in raw:
+            # Cosmograph-style: {points: [...], links: [...]}
+            analyzer._df_links = pd.DataFrame(raw.get("links", []))
+            return pd.DataFrame(raw["points"])
+        if isinstance(raw, dict):
+            # Record wrappers such as {"rows": [...]} or {"data": [...]}
+            for key in ("rows", "data", "records", "items"):
+                if isinstance(raw.get(key), list):
+                    return pd.DataFrame(raw[key])
+        return pd.DataFrame([raw])
+    try:
+        return pd.read_csv(io.BytesIO(content))
+    except UnicodeDecodeError:
+        return pd.read_csv(io.BytesIO(content), encoding="latin-1")
 
 # ── App ──────────────────────────────────────────────────────────────
 
@@ -327,6 +362,7 @@ COMPANION_THEMES = {
     "optimizer": "Focus on actionable improvements: cost savings, cleanup opportunities, efficiency gains. Be ruthlessly practical.",
     "connector": "Look for hidden relationships between data points. Use create_links and find_connections. Build the graph.",
     "storyteller": "Weave the data into a narrative. What's the story this data tells? Who are the characters?",
+    "use_case_explorer": "Ask what this data could be USED for: products, services, decisions, research questions. For each idea name who benefits, which columns/signals it needs, run a quick feasibility check with the tools, state what data is missing, and rate value, feasibility and confidence. Kill ideas the data cannot support.",
     "default": "Dig deeper, challenge, or extend the analysis. Find something they missed.",
 }
 
@@ -389,6 +425,21 @@ class ChatResponse(BaseModel):
 
 @app.on_event("startup")
 def startup():
+    if CONTEXT_FILE:
+        print(f"Domain context: {CONTEXT_FILE} ({'found' if os.path.isfile(CONTEXT_FILE) else 'MISSING'})")
+    if PRELOAD_DIR and os.path.isdir(PRELOAD_DIR):
+        files = sorted(f for f in os.listdir(PRELOAD_DIR) if f.endswith((".csv", ".json")))
+        for f in files:
+            try:
+                with open(os.path.join(PRELOAD_DIR, f), "rb") as fh:
+                    df = _parse_dataset(fh.read(), f)
+                analyzer.register_dataset(f.rsplit(".", 1)[0], df, pd.DataFrame())
+                print(f"Preloaded: {f} — {len(df)} rows, {len(df.columns)} cols")
+            except Exception as e:
+                print(f"Preload failed for {f}: {e}")
+        if files:
+            analyzer.set_active(files[0].rsplit(".", 1)[0])
+        return
     print("Cosmo backend ready — no dataset loaded. Upload a file to begin.")
 
 
@@ -404,7 +455,7 @@ def _run_llm_with_tools(messages: list[dict], model: str) -> tuple[str, list[dic
             "messages": messages,
             "tools": TOOLS,
             "temperature": 0.3,
-            "max_tokens": 4096,
+            "max_tokens": 16000,
         }
         headers = {
             "Authorization": f"Bearer {OPENROUTER_KEY}",
@@ -492,11 +543,11 @@ def _build_system_prompt(base: str) -> str:
         nunique = int(df[c].nunique())
         col_info.append(f"- {c} ({df[c].dtype}, {nunique} unique)")
     schema_block = f"\n\nCurrent dataset: '{analyzer._dataset_name}' with {len(df)} rows.\nColumns:\n" + "\n".join(col_info)
-    return base + schema_block
+    return base + _domain_context() + schema_block
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+def chat(req: ChatRequest):
     """Chat with either the analyst or companion."""
     is_companion = req.role == "companion"
     model = MODEL_COMPANION if is_companion else MODEL_ANALYST
@@ -623,9 +674,9 @@ class DashboardRequest(BaseModel):
 
 
 @app.post("/api/dashboard")
-async def build_dashboard(req: DashboardRequest):
+def build_dashboard(req: DashboardRequest):
     """Dashboard agent reads conversation and outputs widgets."""
-    messages = [{"role": "system", "content": DASHBOARD_SYSTEM}]
+    messages = [{"role": "system", "content": DASHBOARD_SYSTEM + _domain_context()}]
 
     # Summarize conversation
     conv_text = ""
@@ -673,9 +724,9 @@ async def build_dashboard(req: DashboardRequest):
 
 
 @app.post("/api/report")
-async def build_report(req: DashboardRequest):
+def build_report(req: DashboardRequest):
     """Report agent reads conversation and produces a markdown report."""
-    messages = [{"role": "system", "content": REPORT_SYSTEM}]
+    messages = [{"role": "system", "content": REPORT_SYSTEM + _domain_context()}]
 
     conv_text = ""
     for msg in req.conversation[-12:]:
@@ -695,7 +746,7 @@ async def build_report(req: DashboardRequest):
             "model": MODEL_DASHBOARD,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 3000,
+            "max_tokens": 8000,
         }
         headers = {
             "Authorization": f"Bearer {OPENROUTER_KEY}",
@@ -742,21 +793,7 @@ async def upload_dataset(file: UploadFile = File(...), append: bool = False):
             analyzer._datasets.clear()
             analyzer._dynamic_links.clear()
 
-        if filename.endswith(".json"):
-            raw = json.loads(content)
-            if isinstance(raw, list):
-                df = pd.DataFrame(raw)
-            elif isinstance(raw, dict) and "points" in raw:
-                # Cosmograph-style: {points: [...], links: [...]}
-                df = pd.DataFrame(raw["points"])
-                analyzer._df_links = pd.DataFrame(raw.get("links", []))
-            else:
-                df = pd.DataFrame([raw])
-        else:
-            try:
-                df = pd.read_csv(io.BytesIO(content))
-            except UnicodeDecodeError:
-                df = pd.read_csv(io.BytesIO(content), encoding="latin-1")
+        df = _parse_dataset(content, filename)
 
         # Add index column if missing
         if "index" not in df.columns:
@@ -844,6 +881,16 @@ def _auto_detect_graph(df: pd.DataFrame) -> dict:
     return config
 
 
+@app.get("/api/workspace")
+async def workspace():
+    """Datasets already in the workspace (e.g. preloaded) and the domain context file, if any."""
+    return {
+        "datasets": analyzer.list_datasets()["datasets"],
+        "active": analyzer._active_dataset,
+        "context_file": os.path.basename(CONTEXT_FILE) if CONTEXT_FILE and os.path.isfile(CONTEXT_FILE) else None,
+    }
+
+
 @app.get("/api/graph-data")
 async def graph_data():
     """Get all datasets combined as graph-ready points + links."""
@@ -888,6 +935,15 @@ async def graph_data():
         graph_config = _auto_detect_graph(combined)
         if len(datasets) > 1:
             graph_config["pointColorBy"] = "_source"
+            # Columns from one dataset are blank in the others: build a unique string ID per row,
+            # and fall back to the dataset name where the chosen label column is blank
+            combined["_id"] = combined["_source"] + ":" + combined["index"].astype(str)
+            graph_config["pointIdBy"] = "_id"
+            label_col = graph_config.get("pointLabelBy")
+            if label_col and label_col in combined.columns:
+                blank = combined[label_col].astype(str).str.strip() == ""
+                combined.loc[blank, label_col] = combined.loc[blank, "_source"]
+            points = combined.to_dict(orient="records")
 
         return {"points": points, "links": links, "graph_config": graph_config}
     except Exception as e:
